@@ -23,7 +23,7 @@ static_assert(CHECK_WAITS == 0, "zeroed memory is never a pass");
 typedef struct {
     bool is_slow;                     // only a full run takes it
     size_t needs;                     // the place in the list, from 0, of an earlier check that has to pass first, or NEEDS_NOTHING
-    uint32_t processors;              // how many it wants; if there are fewer, it runs alone
+    uint32_t processors;              // how many it wants, at least 1; if there are fewer, it runs alone
     check_state_t state;              // how far it has come
 } check_t;
 
@@ -40,7 +40,7 @@ typedef enum {
     NEXT_WAIT,                        // wait until a running check ends, and give its answer to run_end_check
 } next_t;
 
-// sets every check waiting; false when a check does not stand behind the one it needs, or a fast one needs a slow one
+// sets every check waiting; false when one wants no processor or does not stand behind the one it needs, or a fast one needs a slow one
 __attribute__((warn_unused_result)) bool run_begin(check_t *checks, size_t count);
 
 // says what to do now and notes it in the list; index becomes the check to start or to stop, or else count

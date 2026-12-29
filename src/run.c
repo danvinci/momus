@@ -5,12 +5,13 @@ bool run_takes(const plan_t *plan, const check_t *checks, size_t count, size_t i
     return index < count && (plan->is_full || !checks[index].is_slow);
 }
 
-// a check that has failed ends the run, unless the run is a report
+// a check that has failed ends the run, unless the run is a report; a damaged state counts as a failure
 static bool has_to_stop(const plan_t *plan, const check_t *checks, size_t count)
 {
     if (plan->is_report) { return false; }
     for (size_t i = 0u; i < count; ++i) {
-        if (checks[i].state == CHECK_FOUND || checks[i].state == CHECK_NO_ANSWER) { return true; }
+        const check_state_t state = checks[i].state;
+        if (state != CHECK_WAITS && state != CHECK_RUNS && state != CHECK_PASSED) { return true; }
     }
     return false;
 }
@@ -34,13 +35,14 @@ static bool has_need_passed(const check_t *checks, size_t index)
 static bool has_room(const plan_t *plan, const check_t *checks, size_t count, size_t index)
 {
     size_t running = 0u;                                               // if this check started now
-    uint64_t wanted = 0u;                                              // 64 bits hold the sum of any list that fits into memory
+    uint64_t wanted = 0u;
     for (size_t i = 0u; i < count; ++i) {
         if (i != index && checks[i].state != CHECK_RUNS) { continue; }
         ++running;
         wanted += checks[i].processors;
+        if (running > 1u && wanted > plan->processors) { return false; }
     }
-    return running == 1u || wanted <= plan->processors;
+    return true;
 }
 
 static bool may_start(const plan_t *plan, const check_t *checks, size_t count, size_t index)
@@ -53,14 +55,15 @@ static bool may_start(const plan_t *plan, const check_t *checks, size_t count, s
 
 bool run_begin(check_t *checks, size_t count)
 {
-    bool is_in_order = true;
+    bool is_right = true;
     for (size_t i = 0u; i < count; ++i) {
         checks[i].state = CHECK_WAITS;
+        if (checks[i].processors == 0u) { is_right = false; }
         const size_t needs = checks[i].needs;
         if (needs == NEEDS_NOTHING) { continue; }
-        if (needs >= i || (checks[needs].is_slow && !checks[i].is_slow)) { is_in_order = false; }
+        if (needs >= i || (checks[needs].is_slow && !checks[i].is_slow)) { is_right = false; }
     }
-    return is_in_order;
+    return is_right;
 }
 
 next_t run_next(const plan_t *plan, check_t *checks, size_t count, size_t *index)
