@@ -1,5 +1,5 @@
 // drive.c: the program around the claims of one module; whoever builds it names them in CLAIMS(X) and CASES(X)
-// It calls the claims with drawn values, or under random input when MOMUS_RANDOM is defined, and speaks on stderr only
+// It calls the claims with drawn values as often as ROUNDS says, or under random input when MOMUS_RANDOM is defined, and speaks on stderr only
 // It tells a broken claim as src/x_claims.c:12: error: sentence: condition, and after it the values that were drawn for it
 // Its last words are a tally, and a program that ends without one has not looked, whatever its return code is
 #include "momus.h"
@@ -140,7 +140,6 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     return 0;
 }
 #else
-#define ROUNDS 100000u
 #define SMALL_VALUES 11u
 static uint32_t dice = 1u;
 

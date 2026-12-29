@@ -1,4 +1,4 @@
-// tests.c: the claims with drawn values, on the code as gcc optimizes it
+// tests.c: the claims with drawn values, on the objects that gcc has optimized
 #include "drive.h"
 #include "options.h"
 
@@ -8,7 +8,7 @@ static write_t write_step(const module_t *module, const char *claims_name, size_
 {
     (void)claims_name;
     (void)last;
-    if (!drive_has_work(module, DRIVE_DRAWN)) { return WRITE_NO_ANSWER; }
+    if (!drive_has_work(module, DRIVE_TEST)) { return WRITE_NO_ANSWER; }
     if (number >= 2u) { return WRITE_NO_MORE; }
     if (number == 1u) {
         words_add(&step->words, "/out/program", "");
@@ -17,16 +17,15 @@ static write_t write_step(const module_t *module, const char *claims_name, size_
     words_add(&step->words, "/usr/bin/gcc", "");
     words_add(&step->words, "-B/usr/bin/", "");            // gcc looks for the linker through PATH, and a step has none
     words_add_all(&step->words, OPTIONS_MEANING);
-    words_add(&step->words, "-Werror", "");
     words_add(&step->words, "-O2", "");
-    drive_add(step, module, DRIVE_DRAWN);
+    drive_link(step, module, DRIVE_TEST);
     return WRITE_STEP;
 }
 
 static check_state_t read_end(const module_t *module, const char *claims_name, size_t number, const ended_t *ended, findings_t *findings)
 {
     (void)claims_name;
-    return number == 0u ? read_compiler(ended, findings) : drive_read_end(module, DRIVE_DRAWN, ended, findings);
+    return number == 0u ? read_compiler(ended, findings) : drive_read_end(module, DRIVE_TEST, ended, findings);
 }
 
 static const fault_t FAULTS[] = {
@@ -54,13 +53,30 @@ static const fault_t FAULTS[] = {
                   "    const uint32_t bytes = any_u32();\n"
                   "    CLAIM(\"the first byte is the low one\", planted(bytes) == (bytes & 0xFFFFu));\n"
                   "}\n",
+        .chip = NULL,
         .finding = "the first byte is the low one: planted(bytes) == (bytes & 0xFFFFu)",
+    },
+    {
+        .what = "a claim that one draw in about sixty thousand breaks, without a branch that coverage could miss",
+        .code = "#include <stdint.h>\n"
+                "uint32_t planted(uint32_t number);\n"
+                "uint32_t planted(uint32_t number) { return (uint32_t)((number >> 8) % 60000u != 59999u); }\n",
+        .claims = "#include \"momus.h\"\n"
+                  "uint32_t planted(uint32_t number);\n"
+                  "void claims_planted(void);\n"
+                  "void claims_planted(void)\n"
+                  "{\n"
+                  "    const uint32_t number = any_u32();\n"
+                  "    CLAIM(\"every number gives 1\", planted(number) == 1u);\n"
+                  "}\n",
+        .chip = NULL,
+        .finding = "every number gives 1",
     },
 };
 
 const recipe_t RECIPE_TESTS = {
     .name = "tests",
-    .needs = NULL,
+    .needs = "gcc",
     .kind = KIND_TESTS,
     .is_slow = false,
     .is_for_each_claims = false,

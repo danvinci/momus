@@ -1,4 +1,5 @@
-// memory.c: the same claims under clang's checks of memory and of what C leaves undefined
+// memory.c: the claims with drawn values, under clang's checks of memory and of what C leaves undefined
+// The run leaves in /out what it has reached, which coverage reads
 #include "drive.h"
 #include "options.h"
 
@@ -8,7 +9,7 @@ static write_t write_step(const module_t *module, const char *claims_name, size_
 {
     (void)claims_name;
     (void)last;
-    if (!drive_has_work(module, DRIVE_DRAWN)) { return WRITE_NO_ANSWER; }
+    if (!drive_has_work(module, DRIVE_MEMORY)) { return WRITE_NO_ANSWER; }
     if (number >= 2u) { return WRITE_NO_MORE; }
     if (number == 1u) {
         words_add(&step->words, "/out/program", "");
@@ -16,16 +17,16 @@ static write_t write_step(const module_t *module, const char *claims_name, size_
     }
     words_add(&step->words, "/usr/bin/clang", "");
     words_add_all(&step->words, OPTIONS_MEANING);
-    words_add(&step->words, "-Werror", "");
     words_add_all(&step->words, OPTIONS_SANITIZE);
-    drive_add(step, module, DRIVE_DRAWN);
+    words_add(&step->words, DRIVE_PROFILE, "");
+    drive_link(step, module, DRIVE_MEMORY);
     return WRITE_STEP;
 }
 
 static check_state_t read_end(const module_t *module, const char *claims_name, size_t number, const ended_t *ended, findings_t *findings)
 {
     (void)claims_name;
-    return number == 0u ? read_compiler(ended, findings) : drive_read_end(module, DRIVE_DRAWN, ended, findings);
+    return number == 0u ? read_compiler(ended, findings) : drive_read_end(module, DRIVE_MEMORY, ended, findings);
 }
 
 // each fault lies on a fixed example, which random input never calls, and leaves every claim true
@@ -34,8 +35,8 @@ static check_state_t read_end(const module_t *module, const char *claims_name, s
     "uint32_t planted(uint32_t number);\n"                            \
     "void cases_planted(void);\n"                                     \
     "void claims_planted(void);\n"                                    \
-    "void cases_planted(void) { CLAIM(\"an example\", planted(8u) <= UINT32_MAX); }\n" \
-    "void claims_planted(void) { CLAIM(\"any other\", planted(any_below(8u)) <= UINT32_MAX); }\n"
+    "void cases_planted(void) { CLAIM(\"an example\", planted(8u) <= 9u); }\n" \
+    "void claims_planted(void) { CLAIM(\"any other\", planted(any_below(8u)) <= 9u); }\n"
 
 static const fault_t FAULTS[] = {
     {
@@ -51,6 +52,7 @@ static const fault_t FAULTS[] = {
                 "    return copy[number % 8u];\n"
                 "}\n",
         .claims = PLANTED_CASE,
+        .chip = NULL,
         .finding = "stack-buffer-overflow",
     },
     {
@@ -60,9 +62,10 @@ static const fault_t FAULTS[] = {
                 "uint32_t planted(uint32_t number)\n"
                 "{\n"
                 "    const int32_t sum = INT32_MAX - 7 + (int32_t)number;\n"
-                "    return (uint32_t)sum;\n"
+                "    return sum == 5 ? 1u : 0u;\n"
                 "}\n",
         .claims = PLANTED_CASE,
+        .chip = NULL,
         .finding = "signed integer overflow: 2147483640 + 8",
     },
     {
@@ -72,19 +75,20 @@ static const fault_t FAULTS[] = {
                 "uint32_t planted(uint32_t number);\n"
                 "uint32_t planted(uint32_t number)\n"
                 "{\n"
-                "    uint32_t *volatile place = malloc(sizeof(uint32_t));\n"
+                "    uint32_t *volatile place = (uint32_t *)malloc(sizeof(uint32_t));\n"
                 "    free(number < 8u ? place : NULL);\n"
                 "    place = NULL;\n"
                 "    return number;\n"
                 "}\n",
         .claims = PLANTED_CASE,
+        .chip = NULL,
         .finding = "4 byte(s) leaked in 1 allocation(s)",
     },
 };
 
 const recipe_t RECIPE_MEMORY = {
     .name = "memory",
-    .needs = NULL,
+    .needs = "clang",
     .kind = KIND_TESTS,
     .is_slow = false,
     .is_for_each_claims = false,
