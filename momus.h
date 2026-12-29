@@ -39,6 +39,12 @@ void momus_claim(bool holds, const char *words);
 
 static inline uint32_t any_u32(void) { return momus_any_u32(); }
 
+static inline uint64_t any_u64(void)
+{
+    const uint64_t upper = momus_any_u32();
+    return (upper << 32) | momus_any_u32();
+}
+
 static inline uint32_t any_below(uint32_t limit) { return momus_any_u32() % limit; }       // limit is above 0
 
 static inline bool any_bool(void) { return any_below(2u) == 1u; }
