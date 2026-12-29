@@ -7,6 +7,7 @@
 #include "limits.h"
 #include "recipe.h"
 #include "system.h"
+#include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -24,24 +25,30 @@ typedef enum {
     END_ASLEEP,                     // it slept on and took next to no processor time
     END_SAID_TOO_MUCH,              // it printed more than fits
 } end_t;
+static_assert(END_UNKNOWN == 0, "zeroed memory is no exit");
 
 typedef struct {
     uint64_t time_us;               // of processor time, for all its processes together
     uint64_t memory_bytes;          // the most that all its processes had together, with the files that it was the first to read
 } cost_t;
 
+#define SANDBOX_NONE SIZE_MAX
+
 typedef struct {
-    size_t count;                   // how many sandboxes may stand side by side, which is the number of steps in a share
-    const file_t *files;            // what each of them shows in /momus: momus.h and drive.c
-    size_t file_count;              // how many files
-} common_t;
+    const limit_t *limit;           // what each step may take
+    const module_t *module;         // its files stand in /project
+    const file_t *momus_files;      // these stand in /momus: momus.h and drive.c
+    size_t momus_count;             // how many files
+    size_t before;                  // the index of the open sandbox whose /out is /before here, or SANDBOX_NONE
+} contents_t;
 
 typedef struct {
     const limit_t *limit;           // what each of its steps may take; NULL while the sandbox is closed
     end_t end;                      // how the last step ended
     ended_t ended;                  // the same for the check that has to read it
     cost_t cost;                    // what the last step took, as far as the kernel told
-    bool is_running;                // a step runs; the rest is about that step
+    bool is_running;                // a step runs, or waits for its place; the rest is about that step
+    bool has_place;                 // it is one of the steps that may run at once on this machine, so its program has begun
     process_t process;              // what the operating system calls it
     uint64_t time_us_stirred;       // the processor time that it had taken when it last did some work
     uint32_t looks_asleep;          // how often it has been seen asleep since then
@@ -52,10 +59,10 @@ typedef struct {
 // starts Momus once more inside its share of the machine, and returns true in a new process that the kernel holds to that share
 __attribute__((warn_unused_result)) bool sandbox_begin(char *const arguments[], const char *image, const share_t *share);
 
-// makes the folders that the steps will see, with the module's files and those of Momus; after a failure, nothing is open
-__attribute__((warn_unused_result)) bool sandbox_open(const common_t *common, sandbox_t *sandboxes, size_t index, const limit_t *limit, const module_t *module);
+// makes the folders that the steps will see; /before stays as it is even when its own sandbox closes; after a failure, nothing is open
+__attribute__((warn_unused_result)) bool sandbox_open(sandbox_t *sandboxes, size_t index, const contents_t *contents);
 
-// starts a step; said has to stay until the caller has read ended; false when nothing has started, and then no end will come
+// starts a step, whose program waits while all places are taken; said has to stay until ended is read; false when nothing started, so no end comes
 __attribute__((warn_unused_result)) bool sandbox_start(sandbox_t *sandboxes, size_t index, const step_t *step, char *said, size_t said_room);
 
 // waits until something happens; returns the index of a step that is gone with all that it had started, or count when none has ended yet

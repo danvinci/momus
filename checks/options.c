@@ -1,7 +1,7 @@
 #include "options.h"
 
 const char *const OPTIONS_MEANING[] = {
-    "-std=c17", "-fno-fast-math", "-ffp-contract=off", "-fno-math-errno", "-fno-strict-aliasing", "-I/project", "-I/momus", NULL,
+    "-std=c17", "-fno-fast-math", "-ffp-contract=off", "-fno-math-errno", "-fno-strict-aliasing", "-I/project", "-isystem", "/momus", NULL,
 };
 
 const char *const OPTIONS_SANITIZE[] = {

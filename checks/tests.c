@@ -4,13 +4,15 @@
 
 extern const recipe_t RECIPE_TESTS;
 
-static bool write_step(const module_t *module, const char *claims_name, size_t number, step_t *step)
+static write_t write_step(const module_t *module, const char *claims_name, size_t number, const ended_t *last, step_t *step)
 {
     (void)claims_name;
-    if (number >= 2u || !drive_has_work(module, DRIVE_DRAWN)) { return false; }
+    (void)last;
+    if (!drive_has_work(module, DRIVE_DRAWN)) { return WRITE_NO_ANSWER; }
+    if (number >= 2u) { return WRITE_NO_MORE; }
     if (number == 1u) {
         words_add(&step->words, "/out/program", "");
-        return true;
+        return WRITE_STEP;
     }
     words_add(&step->words, "/usr/bin/gcc", "");
     words_add(&step->words, "-B/usr/bin/", "");            // gcc looks for the linker through PATH, and a step has none
@@ -18,7 +20,7 @@ static bool write_step(const module_t *module, const char *claims_name, size_t n
     words_add(&step->words, "-Werror", "");
     words_add(&step->words, "-O2", "");
     drive_add(step, module, DRIVE_DRAWN);
-    return true;
+    return WRITE_STEP;
 }
 
 static check_state_t read_end(const module_t *module, const char *claims_name, size_t number, const ended_t *ended, findings_t *findings)

@@ -1,8 +1,8 @@
 // sandbox_claims.c: a step has exited only when it ended by itself, within its limits, and every call of the operating system worked
 //
-// This file stands in for system.c: any of its calls may fail, and world holds what has truly become of the step
+// This file stands in for system.c: any of its calls may fail or tell nonsense, and world holds what has truly become of the step
 // claims_start shows that a started step is in a state that is_in_rules accepts; claims_turn takes any such state and any event, so it covers a life of any length
-// The cases hold what the kernel 6.12 and bubblewrap 0.10 really say, and lives with a fixed end
+// The cases hold what the kernel 6.12 and bubblewrap 0.10 really say
 #include "momus.h"
 #include "sandbox.h"
 #include <string.h>
@@ -11,20 +11,15 @@
 #define ROOM 5u                                // bytes for what a step prints, so few that it often says too much
 #define SAID_FILE 7                            // the numbers of the two pipes
 #define TOLD_FILE 8
-#define TIME_DIGITS 8u
+#define STIR_US 10000u                         // the least processor time that counts as work, stated again
 
 void claims_begin_run(void);
 void claims_open(void);
 void claims_start(void);
 void claims_turn(void);
 void claims_close(void);
-void claims_zeroed(void);
 void cases_real_words(void);
 void cases_numbers(void);
-void cases_run(void);
-void cases_asleep(void);
-void cases_unknown_sandbox(void);
-void cases_failing_wait(void);
 
 typedef enum {
     FATE_ENDED = 0,                            // the program ended with a code, which may stand for a signal
@@ -36,7 +31,7 @@ typedef enum {
 static struct {
     size_t index;                              // the sandbox that all calls should be about
     bool is_mixed;                             // a call was about another one
-    bool has_failed;                           // a call has not worked
+    bool has_failed;                           // a call has not worked, or told nothing that can be read
     event_t event;                             // what system_wait will say
     fate_t fate;                               // what became of the program
     int32_t code;                              // the code with which bubblewrap ended
@@ -49,13 +44,17 @@ static struct {
     uint32_t killed;                           // how many of its processes that ended
     uint32_t lacking;                          // how often it got no more processes
     bool is_asleep;                            // each of its threads sleeps
-    bool is_gone;                              // it was ended with all that it had started
-    bool is_closed;                            // its cgroup and its pipes are closed
+    bool is_place_free;                        // one more step may run on this machine
+    bool is_ended;                             // system_end was called
+    bool is_closed;                            // system_close was called
+    bool is_left;                              // one of the calls that clean up has failed
+    bool is_noted;                             // system_note was called
     uint32_t starts;                           // how many steps were started
     const limit_t *limit;                      // the limit of the last one
     uint32_t files;                            // how many files were written
     bool is_led_out;                           // one of them would have left its folder
-    bool is_folder_left;                       // the folder of the sandbox stands there
+    bool has_folder;                           // the folder of the sandbox stands there
+    size_t before;                             // whose /out it shows, or SANDBOX_NONE
     char times[80];                            // cpu.stat
     char peak[80];                             // memory.peak
     char memory[80];                           // memory.events
@@ -63,6 +62,7 @@ static struct {
     char told[300];                            // what bubblewrap tells
     char run[4][40];                           // memory.max, memory.swap.max, pids.max and cpu.max of the whole run
 } world;
+static limit_t limit;                          // the one of every sandbox here
 
 static bool works(void)
 {
@@ -77,9 +77,14 @@ static bool works_for(size_t index)
     return works();
 }
 
-static char letter_at(uint32_t place) { return (char)('a' + (char)(place % 26u)); }        // what the program prints at that place
+static bool cleans(size_t index)
+{
+    const bool is_good = works_for(index);
+    world.is_left = world.is_left || !is_good;
+    return is_good;
+}
 
-static bool is_part_end(char letter) { return letter == '/' || letter == '\0'; }
+static char letter_at(uint32_t place) { return (char)('a' + (char)(place % 26u)); }        // what the program prints at that place
 
 static bool leads_out(const char *path)        // a part of it is empty, . or ..
 {
@@ -87,23 +92,26 @@ static bool leads_out(const char *path)        // a part of it is empty, . or ..
         size_t dots = 0u;
         while (dots < 2u && path[i + dots] == '.') { ++dots; }
         const bool is_first = i == 0u || path[i - 1u] == '/';
-        if (is_first && is_part_end(path[i + dots])) { return true; }
+        if (is_first && (path[i + dots] == '/' || path[i + dots] == '\0')) { return true; }
     }
     return false;
 }
 
-static bool copy_text(const char *content, char *text, size_t room)
+static size_t put(char *text, const char *content)
 {
     const size_t length = strlen(content);
-    CLAIM("what the kernel tells finds room", length < room);
     (void)memcpy(text, content, length + 1u);
+    return length;
+}
+
+static bool copy_text(const char *content, char *text, size_t room)
+{
+    const size_t length = put(text, content);
+    CLAIM("what the kernel and bubblewrap tell finds room", length < room);
     return true;
 }
 
-void system_note(const char *words)
-{
-    CLAIM("what went wrong is told in words", words[0] != '\0');
-}
+void system_note(const char *words) { world.is_noted = words[0] != '\0'; }
 
 bool system_begin(char *const arguments[], const char *image, const share_t *share)
 {
@@ -117,14 +125,13 @@ bool system_read_run(const char *name, char *text, size_t room)
 {
     static const char *const FILES[4] = { "memory.max", "memory.swap.max", "pids.max", "cpu.max" };
     size_t file = 0u;
-    if (!works()) { return false; }
     while (file < 3u && strcmp(name, FILES[file]) != 0) { ++file; }
-    return copy_text(world.run[file], text, room);
+    return works() && copy_text(world.run[file], text, room);
 }
 
 bool system_open_folder(size_t index)
 {
-    world.is_folder_left = true;
+    world.has_folder = true;
     return works_for(index);
 }
 
@@ -144,21 +151,34 @@ bool system_write_file(size_t index, const char *folder, const char *path, const
     return works_for(index);
 }
 
-bool system_close_folder(size_t index)
+bool system_show_before(size_t index, size_t before)
 {
-    world.is_folder_left = false;
+    world.before = before;
     return works_for(index);
 }
 
-bool system_start(size_t index, const limit_t *limit, const char *const *box, const words_t *step, process_t *process)
+bool system_close_folder(size_t index)
+{
+    world.has_folder = false;
+    return cleans(index);
+}
+
+bool system_start(size_t index, const limit_t *step_limit, const char *const *box, const words_t *step, process_t *process)
 {
     (void)box;
     (void)step;
     if (!works_for(index)) { return false; }
     ++world.starts;
-    world.limit = limit;
-    *process = (process_t){ .id = 5, .watch = 6, .clock = 9, .said = SAID_FILE, .told = TOLD_FILE };
+    world.limit = step_limit;
+    *process = (process_t){ .said = SAID_FILE, .told = TOLD_FILE };
     return true;
+}
+
+bool system_take_place(const process_t *process, bool *has_place)
+{
+    (void)process;
+    *has_place = world.is_place_free;
+    return works();
 }
 
 event_t system_wait(size_t *index)
@@ -169,16 +189,6 @@ event_t system_wait(size_t *index)
         *index = world.index;
     }
     return world.event;
-}
-
-static size_t read_told(char *text, size_t room)
-{
-    if (world.is_told) { return 0u; }
-    const size_t length = strlen(world.told);
-    CLAIM("what bubblewrap tells finds room", length < room);
-    (void)memcpy(text, world.told, length);
-    world.is_told = true;
-    return length;
 }
 
 static size_t read_said(char *text, size_t room)
@@ -194,19 +204,22 @@ static size_t read_said(char *text, size_t room)
 
 bool system_read(int from, char *text, size_t room, size_t *count)
 {
-    if (!works()) { return false; }
-    *count = from == TOLD_FILE ? read_told(text, room) : read_said(text, room);
-    return true;
+    if (from == SAID_FILE) {
+        *count = read_said(text, room);
+    } else {
+        *count = world.is_told ? 0u : put(text, world.told);
+        world.is_told = true;
+    }
+    return works();
 }
 
 bool system_read_group(size_t index, const char *name, char *text, size_t room)
 {
-    if (!works_for(index)) { return false; }
-    if (strcmp(name, "cpu.stat") == 0) { return copy_text(world.times, text, room); }
-    if (strcmp(name, "memory.peak") == 0) { return copy_text(world.peak, text, room); }
-    if (strcmp(name, "memory.events") == 0) { return copy_text(world.memory, text, room); }
-    CLAIM("no other file of the kernel is read", strcmp(name, "pids.events") == 0);
-    return copy_text(world.processes, text, room);
+    const char *content = world.processes;
+    if (strcmp(name, "cpu.stat") == 0) { content = world.times; }
+    if (strcmp(name, "memory.peak") == 0) { content = world.peak; }
+    if (strcmp(name, "memory.events") == 0) { content = world.memory; }
+    return works_for(index) && copy_text(content, text, room);
 }
 
 bool system_is_asleep(size_t index)
@@ -218,25 +231,17 @@ bool system_is_asleep(size_t index)
 bool system_end(size_t index, const process_t *process, int32_t *code)
 {
     (void)process;
-    world.is_gone = works_for(index);
+    world.is_ended = true;
     const bool has_come_first = world.event == EVENT_ENDED || any_bool();      // a step may end by itself just before it is killed
     *code = has_come_first ? world.code : -1;
-    return world.is_gone;
+    return cleans(index);
 }
 
 bool system_close(size_t index, const process_t *process)
 {
     (void)process;
-    world.is_closed = works_for(index);
-    return world.is_closed;
-}
-
-static bool is_signal(int32_t code) { return code >= 129 && code <= 192; }     // a shell's way to name the signals from 1 to 64
-
-static void put(char *text, const char *content)
-{
-    const size_t length = strlen(content);
-    (void)memcpy(text, content, length + 1u);
+    world.is_closed = true;
+    return cleans(index);
 }
 
 // writes that many digits, mostly zeros, and returns their number
@@ -262,14 +267,15 @@ static uint32_t draw_few(char *text)           // one digit, mostly 0
 static void draw_told(void)
 {
     static const fate_t FATES[8] = { FATE_ENDED, FATE_ENDED, FATE_ENDED, FATE_ENDED, FATE_ENDED, FATE_NOT_STARTED, FATE_BOX_KILLED, FATE_TWO_CODES };
+    static const uint32_t CODES[8] = { 0u, 0u, 0u, 1u, 128u, 129u, 192u, 193u };      // a signal begins and ends at the last four
     const uint32_t kind = any_below(8u);
     const uint32_t any_code = any_below(256u);
-    const uint32_t code = any_bool() ? 0u : any_code;
+    const uint32_t code = any_bool() ? CODES[any_code % 8u] : any_code;
     const uint32_t other = (code + any_below(255u) + 1u) % 256u;       // never the same
     world.fate = FATES[kind];
     world.code = world.fate == FATE_BOX_KILLED ? -1 : (int32_t)code;
     const uint32_t told = world.fate == FATE_TWO_CODES ? other : code;
-    put(world.told, world.fate == FATE_NOT_STARTED ? "{ \"child-pid\": 000 }\n" : "{ \"exit-code\": 000 }\n");
+    (void)put(world.told, world.fate == FATE_NOT_STARTED ? "{ \"child-pid\": 000 }\n" : "{ \"exit-code\": 000 }\n");
     world.told[15] = (char)('0' + (char)(told / 100u));
     world.told[16] = (char)('0' + (char)(told / 10u % 10u));
     world.told[17] = (char)('0' + (char)(told % 10u));
@@ -277,11 +283,11 @@ static void draw_told(void)
 
 static void draw_use(void)
 {
-    put(world.times, "usage_usec 00000000\nuser_usec 7\n");
-    put(world.peak, "000\n");
-    put(world.memory, "max 3\noom 0\noom_kill 0\n");
-    put(world.processes, "max 0\n");
-    world.time_us = draw_digits(&world.times[11], TIME_DIGITS);
+    (void)put(world.times, "usage_usec 00000000\nuser_usec 7\n");
+    (void)put(world.peak, "000\n");
+    (void)put(world.memory, "max 3\noom 0\noom_kill 0\n");
+    (void)put(world.processes, "max 0\n");
+    world.time_us = draw_digits(&world.times[11], 8u);
     world.memory_bytes = draw_digits(world.peak, 3u);
     world.refused = draw_few(&world.memory[10]);
     world.killed = draw_few(&world.memory[21]);
@@ -296,86 +302,84 @@ static void draw_world(size_t index)
     world.event = EVENTS[any_below(4u)];
     world.said_left = any_below(ROOM + 1u);
     world.is_asleep = any_bool();
+    world.is_place_free = any_bool();
+    world.before = SANDBOX_NONE;
     draw_told();
     draw_use();
+    limit = (limit_t){ .memory_bytes = 1u, .processes = 1u, .seconds = any_below(100u) };
 }
-
-static limit_t limit;                                                  // the one of every sandbox here
-
-static uint64_t time_us_max(void) { return (uint64_t)limit.seconds * 1000000u; }
 
 static bool is_in_rules(const sandbox_t *sandbox)                      // what claims_turn assumes of a step that runs
 {
     const ended_t *ended = &sandbox->ended;
     const bool has_room = ended->said == sandbox->said && ended->said_count < sandbox->said_room;
-    const bool has_not_ended = !ended->has_exited && ended->code == -1 && sandbox->end != END_EXITED;
+    const bool has_not_ended = sandbox->is_running && !ended->has_exited && ended->code == -1 && sandbox->end != END_EXITED;
     return has_room && has_not_ended && sandbox->looks_asleep < SANDBOX_LOOKS_ASLEEP && sandbox->limit == &limit;
-}
-
-static void draw_limit(void)
-{
-    const uint32_t memory = any_u32();
-    const uint32_t processes = any_u32();
-    limit = (limit_t){ .memory_bytes = memory, .processes = processes, .seconds = any_below(100u) };
 }
 
 static void draw_sandbox(sandbox_t *sandbox, char *said, bool is_running)
 {
     const uint32_t room = any_below(ROOM) + 1u;
     const uint32_t count = any_below(room);
+    const bool has_place = any_below(4u) > 0u;
+    const uint32_t looks = any_below(SANDBOX_LOOKS_ASLEEP);
+    const uint64_t since = any_below(2u * STIR_US);                    // the processor time that it has taken since it last did some work
     for (uint32_t i = 0u; i < count; ++i) { said[i] = letter_at(i); }
     said[count] = '\0';
-    const uint32_t stirred = any_u32();
-    const uint32_t looks = any_below(SANDBOX_LOOKS_ASLEEP);
     *sandbox = (sandbox_t){
         .limit = &limit,
         .end = END_NOT_STARTED,
         .ended = { .has_exited = false, .code = -1, .said = said, .said_count = count },
-        .cost = { .time_us = 0u, .memory_bytes = 0u },
         .is_running = is_running,
-        .process = { .id = 5, .watch = 6, .clock = 9, .said = SAID_FILE, .told = TOLD_FILE },
-        .time_us_stirred = stirred,
+        .has_place = has_place,
+        .process = { .said = SAID_FILE, .told = TOLD_FILE },
+        .time_us_stirred = world.time_us > since ? world.time_us - since : 0u,
         .looks_asleep = looks,
         .said = said,
         .said_room = room,
     };
 }
 
+static bool has_got_all(void) { return world.refused == 0u && world.killed == 0u && world.lacking == 0u; }
+
+static bool is_in_time(void) { return world.time_us <= (uint64_t)limit.seconds * 1000000u; }
+
+// a look at a step that runs either finds work done or counts, so that a step that sleeps has an end
+static void claim_look(const sandbox_t *before, const sandbox_t *after)
+{
+    const bool has_worked = world.time_us - before->time_us_stirred >= STIR_US;
+    const uint32_t looks = before->looks_asleep + (world.is_asleep ? 1u : 0u);
+    CLAIM("a look lets a step go on only within its limits", has_got_all() && is_in_time());
+    CLAIM("a look at a step that sleeps counts, unless it has worked since", after->looks_asleep == (has_worked ? 0u : looks));
+    CLAIM("the next look counts from the last work", after->time_us_stirred == (has_worked ? world.time_us : before->time_us_stirred));
+}
+
 static void claim_goes_on(const sandbox_t *before, const sandbox_t *after)
 {
-    const bool is_look = world.event == EVENT_LOOK;
-    CLAIM("a step that goes on is left alive", after->is_running && !world.is_gone && !world.is_closed);
+    CLAIM("a step that goes on is left alive", !world.is_ended && !world.is_closed);
     CLAIM("a step that goes on stays in a state that these claims assume", is_in_rules(after));
-    CLAIM("a step whose program has ended does not go on", world.event != EVENT_ENDED);
-    CLAIM("no step goes on after a call has failed", !world.has_failed);
-    if (is_look) {
-        CLAIM("a look lets a step go on only within its processor time", world.time_us <= time_us_max());
-        CLAIM("a look lets a step go on only while it had all the memory and processes that it wanted", world.refused == 0u && world.killed == 0u && world.lacking == 0u);
-    }
-    if (is_look && world.is_asleep) {
-        CLAIM("a look at a step that sleeps counts, unless it has worked since", after->looks_asleep == before->looks_asleep + 1u || after->time_us_stirred == world.time_us);
-    }
-    if (is_look && !world.is_asleep) {
-        CLAIM("a step that waits for a processor or a disk is not taken for one that hangs", after->looks_asleep <= before->looks_asleep);
+    CLAIM("no step goes on after its program has ended or a call has failed", world.event != EVENT_ENDED && !world.has_failed);
+    if (world.event == EVENT_LOOK && before->has_place) { claim_look(before, after); }
+    if (world.event == EVENT_LOOK && !before->has_place) {
+        CLAIM("a step that waits begins when a place is free, and is not judged before", after->has_place == world.is_place_free && after->looks_asleep == before->looks_asleep);
     }
 }
 
 static void claim_ended(const sandbox_t *before, const sandbox_t *after, uint32_t printed)
 {
     const ended_t *how = &after->ended;
+    const bool is_signal = world.code >= 129 && world.code <= 192;     // a shell's way to name the signals from 1 to 64
     const bool has_fitted = printed + 1u < before->said_room;
-    const bool has_got_all = world.refused == 0u && world.killed == 0u && world.lacking == 0u;
-    const bool is_within = has_got_all && world.time_us <= time_us_max() && has_fitted;
-    const bool is_exit = world.fate == FATE_ENDED && !is_signal(world.code) && world.event == EVENT_ENDED && world.time_us > 0u;
-    CLAIM("a step has exited when its program ended by itself, within every limit, and every call worked, and only then", how->has_exited == (is_exit && is_within && !world.has_failed));
-    CLAIM("an exit has the code of the program", !how->has_exited || how->code == world.code);
-    CLAIM("a step that has not exited never shows the code 0", how->has_exited || how->code == -1);
+    const bool is_exit = world.fate == FATE_ENDED && !is_signal && world.event == EVENT_ENDED && world.time_us > 0u;
+    CLAIM("a step has exited when its program ended by itself, within every limit, and every call worked, and only then",
+        how->has_exited == (is_exit && has_got_all() && is_in_time() && has_fitted && !world.has_failed));
+    CLAIM("an exit shows the code of the program, and any other end shows none", how->code == (how->has_exited ? world.code : -1));
     CLAIM("the reason says exit when the step has exited, and only then", (after->end == END_EXITED) == how->has_exited);
-    CLAIM("a step that has exited is gone with all that it had started", !how->has_exited || (world.is_gone && world.is_closed));
-    CLAIM("a step whose cgroup counted no time has not exited", !how->has_exited || world.time_us > 0u);
-    CLAIM("a step that has ended runs no more", !after->is_running);
+    CLAIM("a step that has ended is gone with all that it had started", !after->is_running && world.is_ended && world.is_closed);
     CLAIM("all that a step printed before its exit is there", !how->has_exited || how->said_count == printed);
+    CLAIM("a step hangs only when it slept at its last look", after->end != END_ASLEEP || (world.is_asleep && before->looks_asleep + 1u == SANDBOX_LOOKS_ASLEEP));
     if (world.has_failed) { return; }
+    CLAIM("without a failed call, every end has a reason, unless bubblewrap contradicts itself or no time was counted", after->end != END_UNKNOWN || world.fate == FATE_TWO_CODES || world.time_us == 0u);
     CLAIM("each end shows the processor time and the memory that the step took", after->cost.time_us == world.time_us && after->cost.memory_bytes == world.memory_bytes);
     if (world.event == EVENT_ENDED && has_fitted) {
         const bool has_lacked_memory = world.refused > 0u || world.killed > 0u;
@@ -393,30 +397,25 @@ void claims_turn(void)
     const uint32_t other = COUNT - 1u - any;
     const bool is_running = any_bool();
     const bool is_other_running = any_bool();
-    draw_limit();
+    draw_world(any);
     draw_sandbox(&sandboxes[any], said[any], is_running);
     draw_sandbox(&sandboxes[other], said[other], is_other_running);
-    draw_world(any);
-    ASSUME(world.event != EVENT_FAILED || !is_other_running);          // cases_failing_wait has several steps when nothing can be heard
+    ASSUME(is_running || !is_other_running);                           // because: system_wait tells only of a step that runs
+    ASSUME(world.event != EVENT_FAILED || any == 0u || !is_other_running);     // because: when nothing can be heard, the first step that runs ends
     const sandbox_t before = sandboxes[any];
-    const sandbox_t other_before = sandboxes[other];
     const uint32_t count = (uint32_t)before.ended.said_count;
     const uint32_t printed = count + world.said_left;
     world.said_count = count;
     const size_t ended = sandbox_wait(sandboxes, COUNT);
 
     const sandbox_t *after = &sandboxes[any];
-    CLAIM("a wait names a step that ran, or none", ended == COUNT || (is_running && ended == any));
-    CLAIM("a turn is about one sandbox", !world.is_mixed);
-    CLAIM("a turn leaves every other sandbox as it is", sandboxes[other].is_running == is_other_running && sandboxes[other].ended.said_count == other_before.ended.said_count);
-    if (!is_running) {
-        CLAIM("a sandbox without a step stays as it is", !after->is_running && after->end == before.end && after->ended.said_count == count);
-    }
+    const size_t said_count = after->ended.said_count;
+    CLAIM("a wait names the step that it is about, or none", ended == COUNT || (is_running && ended == any));
+    CLAIM("a turn is about one sandbox", !world.is_mixed && sandboxes[other].is_running == is_other_running);
     if (is_running && ended == COUNT) { claim_goes_on(&before, after); }
     if (is_running && ended == any) { claim_ended(&before, after, printed); }
-    const uint32_t place = any_below(ROOM);
-    const size_t said_count = after->ended.said_count;
     CLAIM("what a step has printed ends with a zero", said_count < after->said_room && said[any][said_count] == '\0');
+    const uint32_t place = any_below(ROOM);
     if (place < said_count) {
         CLAIM("what a step has printed stands there in its order", said[any][place] == letter_at(place));
     }
@@ -424,47 +423,41 @@ void claims_turn(void)
 
 static step_t step;                                                    // too large for a stack
 
-static void draw_step(void)
-{
-    static const uint32_t SIZES[4] = { 0u, 1u, BROUGHT_BYTES, BROUGHT_BYTES + 1u };
-    const uint32_t kind = any_below(4u);
-    words_clear(&step.words);
-    if (kind == 1u) { words_add(&step.words, "gcc", ""); }
-    if (kind > 1u) { words_add(&step.words, "/usr/bin/", "gcc"); }
-    step.words.is_full = any_below(4u) == 0u;
-    step.brought_count = SIZES[any_below(4u)];
-}
-
 void claims_start(void)
 {
+    static const uint32_t SIZES[4] = { 0u, 1u, BROUGHT_BYTES, BROUGHT_BYTES + 1u };
+    static const char *const PROGRAMS[4] = { NULL, "gcc", "/usr/bin/gcc", "/out/program" };
     static sandbox_t sandboxes[COUNT];
     static char said[ROOM];
     const uint32_t index = any_below(COUNT);
     const uint32_t room = any_below(ROOM + 1u);
+    const uint32_t program = any_below(4u);
     const bool is_open = any_below(8u) > 0u;
     const bool is_running = is_open && any_below(4u) == 0u;
     draw_world(index);
-    draw_limit();
-    draw_step();
     draw_sandbox(&sandboxes[index], said, is_running);
     if (!is_open) { sandboxes[index].limit = NULL; }
-    const uint32_t looks = sandboxes[index].looks_asleep;
-    const char *program = words_at(&step.words, 0u);
-    const bool is_named = program != NULL && program[0] == '/' && !step.words.is_full;
-    const bool may_start = is_open && is_named && !is_running && room > 0u && step.brought_count <= BROUGHT_BYTES;
+    words_clear(&step.words);
+    if (PROGRAMS[program] != NULL) { words_add(&step.words, PROGRAMS[program], ""); }
+    step.words.is_full = any_below(4u) == 0u;
+    step.brought_count = SIZES[any_below(4u)];
+    const bool may_start = is_open && !is_running && program >= 2u && !step.words.is_full && room > 0u && step.brought_count <= BROUGHT_BYTES;
+    const sandbox_t before = sandboxes[index];
     const bool has_started = sandbox_start(sandboxes, index, &step, said, room);
 
     const sandbox_t *sandbox = &sandboxes[index];
-    CLAIM("a step starts in an open sandbox, where nothing else runs, with a full path, words and a file that fit, when every call works, and only then", has_started == (may_start && !world.has_failed));
-    CLAIM("a refused step starts nothing", world.starts == (has_started ? 1u : 0u));
+    CLAIM("a step starts in an open sandbox, where nothing else runs, with a full path, words and a file that fit, when every call works, and only then",
+        has_started == (may_start && !world.has_failed));
+    CLAIM("a refused step leaves nothing that runs", has_started || is_running || (!sandbox->is_running && world.is_ended == (world.starts > 0u)));
     CLAIM("a start never counts as an exit", !sandbox->ended.has_exited && sandbox->ended.code == -1);
     CLAIM("a start is about its own sandbox", !world.is_mixed);
     if (is_running) {
-        CLAIM("a step that runs is left alone", sandbox->is_running && sandbox->looks_asleep == looks && world.files == 0u);
+        CLAIM("a step that runs is left alone", sandbox->is_running && sandbox->looks_asleep == before.looks_asleep && world.files + world.starts == 0u);
     }
     if (has_started) {
-        CLAIM("a started step is in a state that the claims about a turn assume", sandbox->is_running && is_in_rules(sandbox));
+        CLAIM("a started step is in a state that the claims about a turn assume", is_in_rules(sandbox));
         CLAIM("a step gets the limit of its sandbox", world.limit == &limit);
+        CLAIM("a step begins when a place is free, and waits otherwise", sandbox->has_place == world.is_place_free);
         CLAIM("a step finds the file that it brings, when there is one", world.files == (step.brought_count > 0u ? 1u : 0u));
         CLAIM("at its start, a step has printed nothing", sandbox->ended.said_count == 0u && said[0] == '\0');
     }
@@ -473,31 +466,33 @@ void claims_start(void)
 void claims_open(void)
 {
     static const char LETTERS[4] = { 'a', '.', '/', '\0' };
-    static sandbox_t sandboxes[COUNT + 1u];
-    char path[6];
+    static sandbox_t sandboxes[COUNT];
+    char path[6] = { '\0' };
     for (uint32_t i = 0u; i < 5u; ++i) { path[i] = LETTERS[any_below(4u)]; }
-    path[5] = '\0';
     const file_t files[2] = { { .path = "src/a.c", .content = NULL, .size = 0u }, { .path = path, .content = NULL, .size = 0u } };
     const uint32_t file_count = any_below(3u);
     const uint32_t momus_count = any_below(2u);
-    const uint32_t index = any_below(COUNT + 1u);
+    const uint32_t needed = any_below(COUNT + 1u);                     // COUNT stands for no need
     const bool has_limit = any_below(8u) > 0u;
     const bool is_open_already = any_below(8u) == 0u;
+    const bool is_needed_open = any_below(4u) > 0u;
+    const bool is_needed_running = is_needed_open && any_below(4u) == 0u;
     const module_t module = { .bar = BAR_CRITICAL, .files = files, .file_count = file_count };
-    const common_t common = { .count = COUNT, .files = files, .file_count = momus_count };
-    draw_world(index);
-    draw_limit();
-    sandboxes[index] = (sandbox_t){ .limit = is_open_already ? &limit : NULL };
-    const bool is_open = sandbox_open(&common, sandboxes, index, has_limit ? &limit : NULL, &module);
-    const bool may_open = index < COUNT && has_limit && !is_open_already;
+    const size_t before = needed == COUNT ? SANDBOX_NONE : needed;
+    const contents_t contents = { .limit = has_limit ? &limit : NULL, .module = &module, .momus_files = files, .momus_count = momus_count, .before = before };
+    draw_world(0u);
+    sandboxes[1] = (sandbox_t){ .limit = is_needed_open ? &limit : NULL, .is_running = is_needed_running };
+    sandboxes[0] = (sandbox_t){ .limit = is_open_already ? &limit : NULL };
+    const bool is_open = sandbox_open(sandboxes, 0u, &contents);
+    const bool has_need = needed == COUNT || (needed == 1u && is_needed_open && !is_needed_running);
+    const bool may_open = has_limit && !is_open_already && has_need;
     const bool is_plain = file_count < 2u || (!leads_out(path) && strchr(path, '.') == NULL);
-    CLAIM("a sandbox opens only at a place in the share, with a limit, and once", !is_open || may_open);
-    CLAIM("no file is written outside of its folder", !world.is_led_out);
-    CLAIM("a sandbox does not open without all of its files", !is_open || world.files == file_count + momus_count);
-    CLAIM("a sandbox does not open after a call has failed", !is_open || !world.has_failed);
+    CLAIM("a sandbox opens once, with a limit, and behind an open sandbox where nothing runs", !is_open || may_open);
     CLAIM("a sandbox opens when it may, every path is plain and every call works", is_open || !may_open || world.has_failed || !is_plain);
-    CLAIM("a sandbox that did not open leaves no folder", world.is_folder_left == is_open);
-    CLAIM("an open sandbox has its limit, and one that did not open has none", is_open_already || sandboxes[index].limit == (is_open ? &limit : NULL));
+    CLAIM("a sandbox does not open after a call has failed, or without all of its files", !is_open || (!world.has_failed && world.files == file_count + momus_count));
+    CLAIM("a sandbox shows what the check that it needs has left, and nothing else", !is_open || world.before == before);
+    CLAIM("no file is written outside of its folder", !world.is_led_out);
+    CLAIM("a sandbox that did not open leaves no folder and has no limit", world.has_folder == is_open && (is_open_already || (sandboxes[0].limit != NULL) == is_open));
     CLAIM("a sandbox opens its own folder", !world.is_mixed);
 }
 
@@ -508,268 +503,78 @@ void claims_close(void)
     const uint32_t index = any_below(COUNT);
     const bool is_running = any_bool();
     draw_world(index);
-    draw_limit();
     draw_sandbox(&sandboxes[index], said, is_running);
     const bool is_closed = sandbox_close(sandboxes, index);
-    CLAIM("a closed sandbox runs nothing, and has no limit under which a step could start", !sandboxes[index].is_running && sandboxes[index].limit == NULL);
-    CLAIM("a step that was stopped never counts as exited", !sandboxes[index].ended.has_exited && sandboxes[index].ended.code == -1);
-    CLAIM("a sandbox closes only when its step is gone with all that it had started", !is_closed || !is_running || (world.is_gone && world.is_closed));
-    CLAIM("a sandbox closes when every call works", is_closed || world.has_failed);
+    const sandbox_t *sandbox = &sandboxes[index];
+    CLAIM("a closed sandbox runs nothing, and has no limit under which a step could start", !sandbox->is_running && sandbox->limit == NULL);
+    CLAIM("a step that was stopped is gone, and never counts as exited", world.is_ended == is_running && !sandbox->ended.has_exited && sandbox->ended.code == -1);
+    CLAIM("a sandbox closes when nothing of it is left, and only then", is_closed == !world.is_left);
     CLAIM("a sandbox closes itself and no other", !world.is_mixed);
-}
-
-void claims_zeroed(void)
-{
-    static sandbox_t zeroed[COUNT];
-    const uint32_t any = any_below(COUNT);
-    draw_world(any);
-    CLAIM("zeroed memory is no exit", zeroed[any].end != END_EXITED && !zeroed[any].ended.has_exited);
-    CLAIM("zeroed memory runs nothing, so a wait returns at once", sandbox_wait(zeroed, COUNT) == COUNT);
-}
-
-// writes a limit as the kernel does, and returns it; none becomes true when the kernel sets no limit
-static uint64_t draw_run_limit(char *text, bool *none)
-{
-    *none = any_below(8u) == 0u;
-    put(text, "000\n");
-    const uint64_t number = draw_digits(text, 3u);
-    if (*none) { put(text, "max\n"); }
-    return number;
 }
 
 void claims_begin_run(void)
 {
     static char *const NO_ARGUMENTS[] = { NULL };
-    bool has_no[4];
+    static const char *const WRONG[5] = { "max\n", "max\n", "max\n", "100\n", "max 100\n" };
+    uint64_t numbers[4];                                               // of memory, swap, processes and processors
     (void)memset(&world, 0, sizeof world);
-    const uint64_t memory = draw_run_limit(world.run[0], &has_no[0]);
-    const uint64_t swap = draw_run_limit(world.run[1], &has_no[1]);
-    const uint64_t processes = draw_run_limit(world.run[2], &has_no[2]);
-    put(world.run[3], "000 000\n");
-    has_no[3] = any_below(8u) == 0u;
-    const uint64_t quota = draw_digits(world.run[3], 3u);
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        (void)put(world.run[i], i == 3u ? "000 000\n" : "000\n");
+        numbers[i] = draw_digits(world.run[i], 3u);
+    }
     const uint64_t period = draw_digits(&world.run[3][4], 3u);
-    if (has_no[3]) { put(world.run[3], "max 100\n"); }
+    const uint32_t wrong = any_below(10u);                             // one of them has no limit, or only half of one, when this is below 5
+    if (wrong < 5u) { (void)put(world.run[wrong < 3u ? wrong : 3u], WRONG[wrong]); }
     const uint32_t memory_max = any_below(1000u);
     const uint32_t percent_max = any_below(1000u);
     const uint32_t processes_max = any_below(1000u);
     const share_t share = { .memory_bytes = memory_max, .processor_percent = percent_max, .processes = processes_max, .steps = 1u };
     const bool has_begun = sandbox_begin(NO_ARGUMENTS, "/image", &share);
-    const bool has_all = !has_no[0] && !has_no[1] && !has_no[2] && !has_no[3];
-    const bool is_held = has_all && memory <= share.memory_bytes && swap == 0u && processes <= share.processes && quota * 100u <= share.processor_percent * period;
+    const bool is_held = wrong >= 5u &&numbers[0] <= memory_max && numbers[1] == 0u && numbers[2] <= processes_max && numbers[3] * 100u <= percent_max * period;
     CLAIM("a run goes on when the kernel holds it to its whole share, and every call worked, and only then", has_begun == (is_held && !world.has_failed));
+    CLAIM("a run that does not go on says why", world.has_failed || world.is_noted == !has_begun);
 }
 
-typedef struct {
-    const char *times;                         // cpu.stat
-    const char *memory;                        // memory.events
-    const char *processes;                     // pids.events
-    const char *peak;                          // memory.peak
-    const char *told;                          // what bubblewrap tells
-    int32_t code;                              // of bubblewrap
-} answers_t;
-
+#define TIMES "usage_usec 11370\nuser_usec 3264\nsystem_usec 8106\nnice_usec 0\n"
+#define MEMORY "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n"
 #define CHILD "{ \"child-pid\": 548369, \"cgroup-namespace\": 4026533028, \"ipc-namespace\": 4026533026, \"mnt-namespace\": 4026533024, \"pid-namespace\": 4026533027 }\n"
+#define CODE(number) "{ \"exit-code\": " #number " }\n"
 
-static const answers_t GOOD = {
-    .times = "usage_usec 11370\nuser_usec 3264\nsystem_usec 8106\nnice_usec 0\n",
-    .memory = "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n",
-    .processes = "max 0\n",
-    .peak = "1564672\n",
-    .told = CHILD "{ \"exit-code\": 0 }\n",
-    .code = 0,
-};
-
-// how a step with a limit of 5 s ends after one turn with these answers, in which every call works
-static end_t end_with(event_t event, const answers_t *answers)
+// how a step with a limit of 5 s ends when the kernel and bubblewrap say this, and every call works
+static end_t end_with(const char *times, const char *memory, const char *processes, const char *told, int32_t code)
 {
     static sandbox_t sandbox;
     static char said[ROOM];
-    size_t ended = 1u;
     do {
-        (void)memset(&world, 0, sizeof world);
-        world.event = event;
-        world.code = answers->code;
-        put(world.times, answers->times);
-        put(world.memory, answers->memory);
-        put(world.processes, answers->processes);
-        put(world.peak, answers->peak);
-        put(world.told, answers->told);
+        draw_world(0u);
         draw_sandbox(&sandbox, said, true);
-        limit = (limit_t){ .memory_bytes = 1u, .processes = 1u, .seconds = 5u };
-        sandbox.said_room = ROOM;
-        sandbox.ended.said_count = 0u;
-        ended = sandbox_wait(&sandbox, 1u);
-    } while (world.has_failed);
-    CLAIM("the code shows the end", sandbox.ended.code == (sandbox.end == END_EXITED ? answers->code : -1) && ended == 0u);
+        world.event = EVENT_ENDED;
+        world.code = code;
+        world.said_left = 0u;
+        limit.seconds = 5u;
+        sandbox.said_room = ROOM + 1u;
+        (void)put(world.times, times);
+        (void)put(world.memory, memory);
+        (void)put(world.processes, processes);
+        (void)put(world.peak, "1564672\n");
+        (void)put(world.told, told);
+    } while (sandbox_wait(&sandbox, 1u) != 0u || world.has_failed);
     return sandbox.end;
-}
-
-static end_t end_with_code(const char *told, int32_t code)
-{
-    answers_t answers = GOOD;
-    answers.told = told;
-    answers.code = code;
-    return end_with(EVENT_ENDED, &answers);
-}
-
-static end_t end_with_times(event_t event, const char *times)
-{
-    answers_t answers = GOOD;
-    answers.times = times;
-    return end_with(event, &answers);
-}
-
-static end_t end_with_memory(const char *memory)
-{
-    answers_t answers = GOOD;
-    answers.memory = memory;
-    return end_with(EVENT_ENDED, &answers);
-}
-
-static end_t end_with_processes(event_t event, const char *processes)
-{
-    answers_t answers = GOOD;
-    answers.processes = processes;
-    return end_with(event, &answers);
-}
-
-static end_t end_with_peak(const char *peak)
-{
-    answers_t answers = GOOD;
-    answers.peak = peak;
-    return end_with(EVENT_ENDED, &answers);
 }
 
 void cases_real_words(void)
 {
-    CLAIM("the real words of a good end are an exit", end_with(EVENT_ENDED, &GOOD) == END_EXITED);
-    CLAIM("the real words of an end with 7 are an exit", end_with_code(CHILD "{ \"exit-code\": 7 }\n", 7) == END_EXITED);
-    CLAIM("the real words of a crash are none", end_with_code(CHILD "{ \"exit-code\": 139 }\n", 139) == END_SIGNAL);
-    CLAIM("the real words about a missing program are none", end_with_code(CHILD, 1) == END_NOT_STARTED);
-    CLAIM("even a code of 0 is no exit when no program ran", end_with_code(CHILD, 0) == END_NOT_STARTED);
-    CLAIM("a code of 128 stands for no signal", end_with_code("{ \"exit-code\": 128 }\n", 128) == END_EXITED);
-    CLAIM("a code of 129 does", end_with_code("{ \"exit-code\": 129 }\n", 129) == END_SIGNAL);
-    CLAIM("a code of 192 does", end_with_code("{ \"exit-code\": 192 }\n", 192) == END_SIGNAL);
-    CLAIM("a code of 193 does not", end_with_code("{ \"exit-code\": 193 }\n", 193) == END_EXITED);
-    CLAIM("the real words about 40 children in a cgroup for 16 are no exit", end_with_processes(EVENT_ENDED, "max 27\n") == END_PROCESSES);
+    CLAIM("a good end is an exit", end_with(TIMES, MEMORY, "max 0\n", CHILD CODE(0), 0) == END_EXITED);
+    CLAIM("an end with 7 is an exit", end_with(TIMES, MEMORY, "max 0\n", CHILD CODE(7), 7) == END_EXITED);
+    CLAIM("a crash is none", end_with(TIMES, MEMORY, "max 0\n", CHILD CODE(139), 139) == END_SIGNAL);
+    CLAIM("a missing program never ran", end_with(TIMES, MEMORY, "max 0\n", CHILD, 1) == END_NOT_STARTED);
+    CLAIM("40 children in a cgroup for 16 are too many", end_with(TIMES, MEMORY, "max 27\n", CHILD CODE(0), 0) == END_PROCESSES);
 }
 
 void cases_numbers(void)
 {
-    CLAIM("the last microsecond of its time is within the limit", end_with_times(EVENT_ENDED, "usage_usec 5000000\n") == END_EXITED);
-    CLAIM("the next one is not", end_with_times(EVENT_ENDED, "usage_usec 5000001\n") == END_TIME);
-    CLAIM("no time at all is no answer", end_with_times(EVENT_ENDED, "usage_usec 0\n") == END_UNKNOWN);
-    CLAIM("the largest number is read right", end_with_times(EVENT_ENDED, "usage_usec 18446744073709551615\n") == END_TIME);
-    CLAIM("a number that does not fit is no answer", end_with_times(EVENT_ENDED, "usage_usec 18446744073709551616\n") == END_UNKNOWN);
-    CLAIM("a number ends at the first sign that is no digit", end_with_code("{ \"exit-code\": 7}\n", 7) == END_EXITED);
-    CLAIM("a line without a number is no answer", end_with_times(EVENT_ENDED, "usage_usec \n") == END_UNKNOWN);
-    CLAIM("a missing line about time is no answer", end_with_times(EVENT_ENDED, "") == END_UNKNOWN);
-    CLAIM("a missing line about memory is no answer", end_with_memory("oom_kill 0\n") == END_UNKNOWN);
-    CLAIM("a missing line about killed processes is no answer", end_with_memory("oom 0\n") == END_UNKNOWN);
-    CLAIM("a missing line about refused processes is no answer", end_with_processes(EVENT_ENDED, "\n") == END_UNKNOWN);
-    CLAIM("a missing number for the most memory is no answer", end_with_peak("max\n") == END_UNKNOWN);
-    CLAIM("a look that cannot read the time ends the step", end_with_times(EVENT_LOOK, "") == END_UNKNOWN);
-    CLAIM("a look that finds too much time ends the step", end_with_times(EVENT_LOOK, "usage_usec 5000001\n") == END_TIME);
-    CLAIM("a look that finds a refused process ends the step", end_with_processes(EVENT_LOOK, "max 1\n") == END_PROCESSES);
-}
-
-static bool begins_with(const char *memory, const char *swap, const char *processes, const char *processors)
-{
-    static char *const NO_ARGUMENTS[] = { NULL };
-    static const share_t SHARE = { .memory_bytes = 33439813600u, .processor_percent = 1000u, .processes = 162u, .steps = 10u };
-    bool has_begun = false;
-    do {
-        (void)memset(&world, 0, sizeof world);
-        put(world.run[0], memory);
-        put(world.run[1], swap);
-        put(world.run[2], processes);
-        put(world.run[3], processors);
-        has_begun = sandbox_begin(NO_ARGUMENTS, "/image", &SHARE);
-    } while (world.has_failed);
-    return has_begun;
-}
-
-void cases_run(void)
-{
-    CLAIM("the real words of a run inside its share let it go on", begins_with("33439809536\n", "0\n", "162\n", "1000000 100000\n"));
-    CLAIM("a run without a limit on memory does not go on", !begins_with("max\n", "0\n", "162\n", "1000000 100000\n"));
-    CLAIM("a run that may swap does not go on", !begins_with("33439809536\n", "max\n", "162\n", "1000000 100000\n"));
-    CLAIM("a run without a limit on processes does not go on", !begins_with("33439809536\n", "0\n", "max\n", "1000000 100000\n"));
-    CLAIM("a run without a limit on processors does not go on", !begins_with("33439809536\n", "0\n", "162\n", "max 100000\n"));
-    CLAIM("a run with one process too many does not go on", !begins_with("33439809536\n", "0\n", "163\n", "1000000 100000\n"));
-    CLAIM("a run with a little more of the processors does not go on", !begins_with("33439809536\n", "0\n", "162\n", "1000001 100000\n"));
-    CLAIM("a share of the processors without its period does not count", !begins_with("33439809536\n", "0\n", "162\n", "1000000\n"));
-    CLAIM("a period that the kernel would never take does not count", !begins_with("33439809536\n", "0\n", "162\n", "1000000 1000001\n"));
-}
-
-static void write_time(uint32_t time_us)
-{
-    uint32_t rest = time_us;
-    put(world.times, "usage_usec 0000000\n");
-    for (uint32_t i = 0u; i < 7u; ++i) {
-        world.times[17u - i] = (char)('0' + (char)(rest % 10u));
-        rest /= 10u;
-    }
-}
-
-// looks at a step that sleeps at each look, until it ends or was seen looks_max times; it works for work_us between two looks
-static uint32_t count_looks(sandbox_t *sandbox, uint32_t looks_max, uint32_t work_us)
-{
-    static char said[ROOM];
-    draw_sandbox(sandbox, said, true);
-    limit = (limit_t){ .memory_bytes = 1u, .processes = 1u, .seconds = 9u };
-    sandbox->time_us_stirred = 0u;
-    sandbox->looks_asleep = 0u;
-    uint32_t looks = 0u;
-    while (sandbox->is_running && looks < looks_max) {
-        const sandbox_t before = *sandbox;
-        (void)memset(&world, 0, sizeof world);
-        world.event = EVENT_LOOK;
-        world.is_asleep = true;
-        put(world.memory, GOOD.memory);
-        put(world.processes, GOOD.processes);
-        put(world.peak, GOOD.peak);
-        write_time((looks + 1u) * work_us);
-        const size_t ended = sandbox_wait(sandbox, 1u);
-        CLAIM("a look ends the step or leaves it running", (ended == 0u) == !sandbox->is_running);
-        if (world.has_failed) {
-            *sandbox = before;                                         // the same look once more, until every call works
-        } else {
-            ++looks;
-        }
-    }
-    return looks;
-}
-
-void cases_asleep(void)
-{
-    static sandbox_t sandbox;
-    CLAIM("a step that only sleeps ends at its last look", count_looks(&sandbox, 200u, 0u) == SANDBOX_LOOKS_ASLEEP && sandbox.end == END_ASLEEP);
-    CLAIM("so does one that wakes and does next to nothing", count_looks(&sandbox, 200u, 99u) == SANDBOX_LOOKS_ASLEEP && sandbox.end == END_ASLEEP);
-    CLAIM("a step that works a little between its sleeps goes on", count_looks(&sandbox, 200u, 1000u) == 200u && sandbox.is_running);
-    CLAIM("it still ends when its time is up", count_looks(&sandbox, 20000u, 1000u) == 9001u && sandbox.end == END_TIME);
-}
-
-void cases_unknown_sandbox(void)
-{
-    static sandbox_t sandboxes[COUNT];
-    static char said[ROOM];
-    draw_sandbox(&sandboxes[0], said, true);
-    draw_world(COUNT);
-    world.event = EVENT_ENDED;
-    CLAIM("news of a sandbox outside of the list ends nothing", sandbox_wait(sandboxes, COUNT) == COUNT && sandboxes[0].is_running && !world.is_gone);
-}
-
-void cases_failing_wait(void)
-{
-    static sandbox_t sandboxes[COUNT];
-    static char said[COUNT][ROOM];
-    for (uint32_t i = 0u; i < COUNT; ++i) { draw_sandbox(&sandboxes[i], said[i], true); }
-    for (uint32_t i = 0u; i < COUNT; ++i) {
-        draw_world(i);
-        world.event = EVENT_FAILED;
-        CLAIM("when nothing can be heard any more, the steps end one after another", sandbox_wait(sandboxes, COUNT) == i && !sandboxes[i].is_running);
-        CLAIM("such an end is no exit", sandboxes[i].end == END_UNKNOWN && !sandboxes[i].ended.has_exited);
-    }
+    CLAIM("the last microsecond of its time is within the limit", end_with("usage_usec 5000000\n", MEMORY, "max 0\n", CODE(0), 0) == END_EXITED);
+    CLAIM("the largest number is read right", end_with("usage_usec 18446744073709551615\n", MEMORY, "max 0\n", CODE(0), 0) == END_TIME);
+    CLAIM("a number that does not fit is no answer", end_with(TIMES, "oom 18446744073709551616\noom_kill 0\n", "max 0\n", CODE(0), 0) == END_UNKNOWN);
+    CLAIM("a number ends at the first sign that is no digit", end_with(TIMES, MEMORY, "max 0\n", "{ \"exit-code\": 7}\n", 7) == END_EXITED);
 }

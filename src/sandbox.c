@@ -2,7 +2,6 @@
 #include <string.h>
 
 #define SECOND_US 1000000u
-#define PERIOD_US_MAX 1000000u                 // the longest period that the kernel takes for a share of the processors
 #define STIR_US 10000u                         // less processor time than this is no work, so a program that only wakes and sleeps hangs too
 #define TEXT_ROOM 1024u
 #define SIGNAL_BASE 128u                       // bubblewrap adds this to the number of the signal that ended the program
@@ -14,7 +13,7 @@ static const char *const BOX[] = {
     "--ro-bind", "../image/usr", "/usr", "--ro-bind", "../image/etc", "/etc", "--ro-bind", "../image/opt", "/opt",
     "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/lib", "/lib",
     "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
-    "--ro-bind", "project", "/project", "--ro-bind", "momus", "/momus", "--bind", "out", "/out",
+    "--ro-bind", "project", "/project", "--ro-bind", "momus", "/momus", "--ro-bind", "before", "/before", "--bind", "out", "/out",
     "--chdir", "/project", "--json-status-fd", "3", "--block-fd", "4", "--", NULL,
 };
 
@@ -67,8 +66,8 @@ static bool is_run_held_to_processors(uint64_t percent)
     uint64_t quota_us = 0u;                    // what the run may take in each period
     uint64_t period_us = 0u;
     if (!system_read_run("cpu.max", text, sizeof text)) { return false; }
-    const bool is_known = find_number(text, "", &quota_us) && find_number(text, " ", &period_us) && period_us <= PERIOD_US_MAX;
-    const bool is_held = is_known && quota_us <= percent * period_us / 100u;
+    const bool is_known = find_number(text, "", &quota_us) && find_number(text, " ", &period_us);
+    const bool is_held = is_known && quota_us * 100u <= percent * period_us;
     if (!is_held) { system_note("the run is not held to its processors"); }
     return is_held;
 }
@@ -103,18 +102,22 @@ static bool write_files(size_t index, const char *folder, const file_t *files, s
     return true;
 }
 
-static bool fill_folder(const common_t *common, size_t index, const module_t *module)
+static bool fill_folder(size_t index, const contents_t *contents)
 {
     if (!system_open_folder(index)) { return false; }
-    if (!write_files(index, "project", module->files, module->file_count)) { return false; }
-    return write_files(index, "momus", common->files, common->file_count) && system_make_folder(index, "out");
+    if (!write_files(index, "project", contents->module->files, contents->module->file_count)) { return false; }
+    if (!write_files(index, "momus", contents->momus_files, contents->momus_count)) { return false; }
+    if (!system_make_folder(index, "out") || !system_make_folder(index, "before")) { return false; }
+    return contents->before == SANDBOX_NONE || system_show_before(index, contents->before);
 }
 
-bool sandbox_open(const common_t *common, sandbox_t *sandboxes, size_t index, const limit_t *limit, const module_t *module)
+bool sandbox_open(sandbox_t *sandboxes, size_t index, const contents_t *contents)
 {
-    if (index >= common->count || limit == NULL || sandboxes[index].limit != NULL) { return false; }
-    if (fill_folder(common, index, module)) {
-        sandboxes[index] = (sandbox_t){ .limit = limit, .end = END_UNKNOWN };
+    const size_t before = contents->before;
+    if (contents->limit == NULL || sandboxes[index].limit != NULL) { return false; }
+    if (before != SANDBOX_NONE && (sandboxes[before].limit == NULL || sandboxes[before].is_running)) { return false; }
+    if (fill_folder(index, contents)) {
+        sandboxes[index] = (sandbox_t){ .limit = contents->limit };
         return true;
     }
     const bool is_removed = system_close_folder(index);
@@ -122,39 +125,15 @@ bool sandbox_open(const common_t *common, sandbox_t *sandboxes, size_t index, co
     return false;
 }
 
-bool sandbox_start(sandbox_t *sandboxes, size_t index, const step_t *step, char *said, size_t said_room)
-{
-    sandbox_t *sandbox = &sandboxes[index];
-    const limit_t *limit = sandbox->limit;
-    const char *program = words_at(&step->words, 0u);
-    if (limit == NULL || sandbox->is_running || said_room == 0u || step->brought_count > BROUGHT_BYTES) { return false; }
-    said[0] = '\0';
-    *sandbox = (sandbox_t){
-        .limit = limit,
-        .end = END_NOT_STARTED,
-        .ended = { .has_exited = false, .code = -1, .said = said, .said_count = 0u },
-        .cost = { .time_us = 0u, .memory_bytes = 0u },
-        .is_running = false,
-        .process = { .id = 0, .watch = -1, .clock = -1, .said = -1, .told = -1 },
-        .time_us_stirred = 0u,
-        .looks_asleep = 0u,
-        .said = said,
-        .said_room = said_room,
-    };
-    if (step->words.is_full || program == NULL || program[0] != '/') { return false; }
-    if (step->brought_count > 0u && !system_write_file(index, "out", "brought.c", step->brought, step->brought_count)) { return false; }
-    sandbox->is_running = system_start(index, limit, BOX, &step->words, &sandbox->process);
-    return sandbox->is_running;
-}
-
 // takes once what a pipe holds, and keeps a zero behind it; a text without any room left counts as too much, whether or not more would come
 static heard_t take(int from, char *text, size_t room, size_t *used)
 {
     size_t count = 0u;
     if (*used + 1u >= room) { return HEARD_TOO_MUCH; }
-    if (!system_read(from, &text[*used], room - 1u - *used, &count)) { return HEARD_FAILED; }
-    *used += count;
-    text[*used] = '\0';
+    const bool is_read = system_read(from, &text[*used], room - 1u - *used, &count);
+    *used += is_read ? count : 0u;
+    text[*used] = '\0';                        // also when a read has failed on its way
+    if (!is_read) { return HEARD_FAILED; }
     return count == 0u ? HEARD_ALL : HEARD_SOME;
 }
 
@@ -198,10 +177,11 @@ static end_t judge_use(const sandbox_t *sandbox, const use_t *use)
     return use->cost.time_us > (uint64_t)sandbox->limit->seconds * SECOND_US ? END_TIME : END_EXITED;
 }
 
-// looks at a step that runs: a reason to stop it, or END_EXITED when there is none
+// looks at a step that runs: a reason to stop it, or END_EXITED when there is none; one that waits for its place has done nothing yet
 static end_t look(sandbox_t *sandbox, size_t index)
 {
     use_t use;
+    if (!sandbox->has_place) { return system_take_place(&sandbox->process, &sandbox->has_place) ? END_EXITED : END_UNKNOWN; }
     if (!read_use(index, &use)) { return END_UNKNOWN; }
     const end_t reached = judge_use(sandbox, &use);
     if (reached != END_EXITED) { return reached; }
@@ -250,6 +230,28 @@ static bool finish(sandbox_t *sandbox, size_t index, end_t reason)
     return is_gone && is_closed;
 }
 
+bool sandbox_start(sandbox_t *sandboxes, size_t index, const step_t *step, char *said, size_t said_room)
+{
+    sandbox_t *sandbox = &sandboxes[index];
+    const limit_t *limit = sandbox->limit;
+    const char *program = words_at(&step->words, 0u);
+    if (limit == NULL || sandbox->is_running || said_room == 0u || step->brought_count > BROUGHT_BYTES) { return false; }
+    said[0] = '\0';
+    *sandbox = (sandbox_t){
+        .limit = limit,
+        .end = END_NOT_STARTED,
+        .ended = { .has_exited = false, .code = -1, .said = said, .said_count = 0u },
+        .said = said,
+        .said_room = said_room,
+    };
+    if (step->words.is_full || program == NULL || program[0] != '/') { return false; }
+    if (step->brought_count > 0u && !system_write_file(index, "out", "brought.c", step->brought, step->brought_count)) { return false; }
+    sandbox->is_running = system_start(index, limit, BOX, &step->words, &sandbox->process);
+    if (!sandbox->is_running || system_take_place(&sandbox->process, &sandbox->has_place)) { return sandbox->is_running; }
+    (void)finish(sandbox, index, END_UNKNOWN);           // when something may still run, the next start here fails
+    return false;
+}
+
 static size_t find_running(const sandbox_t *sandboxes, size_t count)
 {
     size_t index = 0u;
@@ -262,7 +264,6 @@ size_t sandbox_wait(sandbox_t *sandboxes, size_t count)
     size_t index = find_running(sandboxes, count);
     if (index == count) { return count; }
     const event_t event = system_wait(&index);           // when it fails, index stays, so the steps that run end one after another
-    if (index >= count || !sandboxes[index].is_running) { return count; }
     sandbox_t *sandbox = &sandboxes[index];
     end_t reason = END_UNKNOWN;
     if (event == EVENT_ENDED) { reason = END_EXITED; }

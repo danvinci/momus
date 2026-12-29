@@ -11,11 +11,12 @@ static const char *const WARNINGS[] = {
     "-Wmissing-prototypes", "-Wmissing-variable-declarations", NULL,
 };
 
-static bool write_step(const module_t *module, const char *claims_name, size_t number, step_t *step)
+static write_t write_step(const module_t *module, const char *claims_name, size_t number, const ended_t *last, step_t *step)
 {
     (void)claims_name;
+    (void)last;
     const char *const files[2] = { module->code, module->claims };
-    if (number >= 2u || files[number] == NULL) { return false; }
+    if (number >= 2u || files[number] == NULL) { return WRITE_NO_MORE; }
     words_add(&step->words, "/usr/bin/gcc", "");
     words_add_all(&step->words, OPTIONS_MEANING);
     words_add_all(&step->words, WARNINGS);
@@ -24,7 +25,7 @@ static bool write_step(const module_t *module, const char *claims_name, size_t n
     words_add(&step->words, files[number], "");
     words_add(&step->words, "-o", "");
     words_add(&step->words, "/out/unused.o", "");
-    return true;
+    return WRITE_STEP;
 }
 
 static check_state_t read_end(const module_t *module, const char *claims_name, size_t number, const ended_t *ended, findings_t *findings)

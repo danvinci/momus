@@ -20,7 +20,7 @@ static uint32_t seed_of(const module_t *module)
     return hash % 1000000000u + 1u;                        // libFuzzer takes the clock when the seed is 0
 }
 
-static bool write_step(const module_t *module, const char *claims_name, size_t number, step_t *step)
+static write_t write_step(const module_t *module, const char *claims_name, size_t number, const ended_t *last, step_t *step)
 {
     static const char *const OPTIONS[] = {
         "-runs=" TEXT(DRIVE_RUNS),
@@ -36,7 +36,9 @@ static bool write_step(const module_t *module, const char *claims_name, size_t n
         NULL,
     };
     (void)claims_name;
-    if (number >= 2u || !drive_has_work(module, DRIVE_RANDOM)) { return false; }
+    (void)last;
+    if (!drive_has_work(module, DRIVE_RANDOM)) { return WRITE_NO_ANSWER; }
+    if (number >= 2u) { return WRITE_NO_MORE; }
     if (number == 1u) {
         char seed[SEED_DIGITS];
         (void)snprintf(seed, sizeof seed, "%" PRIu32, seed_of(module));
@@ -45,7 +47,7 @@ static bool write_step(const module_t *module, const char *claims_name, size_t n
         words_add(&step->words, "/out/program", "");
         words_add(&step->words, "-seed=", seed);
         words_add_all(&step->words, OPTIONS);
-        return true;
+        return WRITE_STEP;
     }
     words_add(&step->words, "/usr/bin/clang", "");
     words_add_all(&step->words, OPTIONS_MEANING);
@@ -53,7 +55,7 @@ static bool write_step(const module_t *module, const char *claims_name, size_t n
     words_add_all(&step->words, OPTIONS_SANITIZE);
     words_add(&step->words, "-fsanitize=fuzzer", "");
     drive_add(step, module, DRIVE_RANDOM);
-    return true;
+    return WRITE_STEP;
 }
 
 static check_state_t read_end(const module_t *module, const char *claims_name, size_t number, const ended_t *ended, findings_t *findings)

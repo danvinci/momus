@@ -26,7 +26,7 @@ static const file_t *find_header(const module_t *module)
     return find_file(module, path);
 }
 
-static bool write_step(const module_t *module, const char *claims_name, size_t number, step_t *step)
+static write_t write_step(const module_t *module, const char *claims_name, size_t number, const ended_t *last, step_t *step)
 {
     static const char *const BUILD[] = {
         "-Werror", "-O0", "-fprofile-instr-generate=/out/raw", "-fcoverage-mapping", "-fcoverage-mcdc", NULL,
@@ -38,7 +38,8 @@ static bool write_step(const module_t *module, const char *claims_name, size_t n
         "-show-instantiations=false", NULL,
     };
     (void)claims_name;
-    if (!drive_has_work(module, DRIVE_DRAWN)) { return false; }
+    (void)last;
+    if (!drive_has_work(module, DRIVE_DRAWN)) { return WRITE_NO_ANSWER; }
     const file_t *header = find_header(module);
     switch (number) {
         case STEP_BUILD:
@@ -46,23 +47,23 @@ static bool write_step(const module_t *module, const char *claims_name, size_t n
             words_add_all(&step->words, OPTIONS_MEANING);
             words_add_all(&step->words, BUILD);
             drive_add(step, module, DRIVE_DRAWN);
-            return true;
+            return WRITE_STEP;
         case STEP_RUN:
             words_add(&step->words, "/out/program", "");
-            return true;
+            return WRITE_STEP;
         case STEP_MERGE:
             words_add_all(&step->words, MERGE);
-            return true;
+            return WRITE_STEP;
         case STEP_SHOW_CODE:
             words_add_all(&step->words, SHOW);
             words_add(&step->words, module->code, "");
-            return true;
+            return WRITE_STEP;
         case STEP_SHOW_HEADER:
-            if (header == NULL) { return false; }
+            if (header == NULL) { return WRITE_NO_MORE; }
             words_add_all(&step->words, SHOW);
             words_add(&step->words, header->path, "");
-            return true;
-        default: return false;
+            return WRITE_STEP;
+        default: return WRITE_NO_MORE;
     }
 }
 

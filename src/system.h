@@ -16,6 +16,8 @@ typedef struct {
     int clock;                      // tells when to look at the step again
     int said;                       // brings all that the step prints
     int told;                       // brings what bubblewrap tells about the step
+    int hold;                       // bubblewrap waits for a byte from here before it does anything
+    int places;                     // the file with the places of all steps; closing it gives the place of this one back
 } process_t;
 
 typedef enum {
@@ -52,11 +54,17 @@ __attribute__((warn_unused_result)) bool system_make_folder(size_t index, const 
 // writes a new file into that folder, and the folders on its way, in place of a file or link that stands there; the path may not lead upwards
 __attribute__((warn_unused_result)) bool system_write_file(size_t index, const char *folder, const char *path, const void *content, size_t size);
 
+// shows the folder out of the sandbox before in the folder before of this one, where it stays also when its own sandbox closes
+__attribute__((warn_unused_result)) bool system_show_before(size_t index, size_t before);
+
 // removes the folder of a sandbox with all that it holds
 __attribute__((warn_unused_result)) bool system_close_folder(size_t index);
 
-// starts the words of box and then those of step in a new cgroup with that limit; box waits for a byte from 4 until it is seen in there; after a failure, nothing runs
+// starts the words of box and then those of step in a new cgroup with that limit, where box waits for a byte from 4; after a failure, nothing runs
 __attribute__((warn_unused_result)) bool system_start(size_t index, const limit_t *limit, const char *const *box, const words_t *step, process_t *process);
+
+// lets the step go when one of the places is free, of which all runs of this user share as many as a share has steps; has_place says whether it was
+__attribute__((warn_unused_result)) bool system_take_place(const process_t *process, bool *has_place);
 
 // waits until there is something to hear of a step, and sets index to its sandbox
 __attribute__((warn_unused_result)) event_t system_wait(size_t *index);

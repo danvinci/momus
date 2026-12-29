@@ -36,6 +36,8 @@
 #define FILES (1u << 30)                                             // more than the largest number of an open file
 
 static int ears = -1;                                                // the epoll that hears of every step
+static uint32_t place_count;                                         // how many steps of all runs may run at once
+static uint32_t step_count;                                          // how many this run has started that are not closed
 static char failure[TEXT_ROOM] = "nothing";                          // what last went wrong
 
 const char *system_failure(void) { return failure; }
@@ -251,6 +253,7 @@ bool system_begin(char *const arguments[], const char *image, const share_t *sha
     (void)close(alive[1]);
     if (!end_with(alive[0])) { return false; }
     (void)close(alive[0]);
+    place_count = share->steps;
     ears = epoll_create1(EPOLL_CLOEXEC);
     if (!has_worked(ears >= 0, "epoll_create", "")) { return false; }
     return mount_new("proc", "/proc", MS_NOEXEC, NULL);
@@ -286,11 +289,19 @@ bool system_write_file(size_t index, const char *folder, const char *path, const
     return is_written && is_closed;
 }
 
+bool system_show_before(size_t index, size_t before)
+{
+    char from[PATH_ROOM];
+    char path[PATH_ROOM];
+    if (!write_path(from, BASE "/%zu/out", before) || !write_path(path, BASE "/%zu/before", index)) { return false; }
+    return has_worked(mount(from, path, NULL, MS_BIND, NULL) == 0, "mount", path);
+}
+
 bool system_close_folder(size_t index)
 {
     char path[PATH_ROOM];
     if (!write_path(path, BASE "/%zu", index)) { return false; }
-    return has_worked(umount2(path, UMOUNT_NOFOLLOW) == 0, "umount", path) && remove_folder(path);
+    return has_worked(umount2(path, UMOUNT_NOFOLLOW | MNT_DETACH) == 0, "umount", path) && remove_folder(path);      // with what stands in before
 }
 
 static bool open_group(size_t index, const limit_t *limit)
@@ -380,7 +391,15 @@ static void close_file(int file)
     if (file >= 0) { (void)close(file); }
 }
 
-// starts bubblewrap, which waits for a byte from hold before it does anything, and lets it go once it is where it belongs
+static bool open_places(process_t *process)
+{
+    char path[PATH_ROOM];
+    if (!write_path(path, "/run/user/%u/momus-places", getuid())) { return false; }        // systemd makes this folder for the user alone
+    process->places = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    return has_worked(process->places >= 0, "open", path);
+}
+
+// starts bubblewrap, which waits, and sees whether it is where it belongs
 static bool start_and_listen(size_t index, const char *const words[], process_t *process)
 {
     int said[2] = { -1, -1 };
@@ -389,26 +408,27 @@ static bool start_and_listen(size_t index, const char *const words[], process_t 
     pid_t id = 0;
     const bool has_pipes = pipe2(said, O_CLOEXEC) == 0 && pipe2(told, O_CLOEXEC) == 0 && pipe2(hold, O_CLOEXEC) == 0;
     const bool is_started = has_worked(has_pipes, "pipe", "") && spawn(index, words, said[1], told[1], hold[0], &id);
-    process->id = id;
-    process->said = said[0];
-    process->told = told[0];
-    const bool is_ready = is_started && is_in_group(index, id) && listen_to(index, process);
-    const bool is_let_go = is_ready && has_worked(write_all(hold[1], "", 1u), "write", "a pipe");
-    int32_t code = 0;
-    const bool is_gone = is_let_go || !is_started || system_end(index, process, &code);      // it must be gone before hold closes, which would let it go too
-    (void)is_gone;                                                   // if not, the cgroup stays, and the next start in this sandbox fails too
+    *process = (process_t){ .id = id, .watch = -1, .clock = -1, .said = said[0], .told = told[0], .hold = hold[1], .places = -1 };
     close_file(said[1]);
     close_file(told[1]);
     close_file(hold[0]);
-    close_file(hold[1]);
-    return is_let_go;
+    if (is_started && is_in_group(index, id) && open_places(process) && listen_to(index, process)) { return true; }
+    int32_t code = 0;
+    const bool is_gone = !is_started || system_end(index, process, &code);       // before hold closes, which would let bubblewrap go too
+    (void)is_gone;                                                   // if not, the cgroup stays, and the next start in this sandbox fails too
+    return false;
 }
 
 bool system_start(size_t index, const limit_t *limit, const char *const *box, const words_t *step, process_t *process)
 {
     static const char *words[2u * WORDS_MAX + 1u];
     size_t count = 0u;
-    *process = (process_t){ .id = 0, .watch = -1, .clock = -1, .said = -1, .told = -1 };
+    if (step_count == place_count) {                                 // the processes of one more, even waiting, are not in the share
+        system_note("one step more than the share holds");
+        return false;
+    }
+    ++step_count;
+    *process = (process_t){ .id = 0, .watch = -1, .clock = -1, .said = -1, .told = -1, .hold = -1, .places = -1 };
     while (box[count] != NULL && count < WORDS_MAX) {
         words[count] = box[count];
         ++count;
@@ -419,6 +439,18 @@ bool system_start(size_t index, const limit_t *limit, const char *const *box, co
     const bool is_closed = system_close(index, process);
     (void)is_closed;                                                 // the same
     return false;
+}
+
+// a place is one byte of the file, locked by the open file and not by Momus, so that two steps of one run cannot share it
+bool system_take_place(const process_t *process, bool *has_place)
+{
+    *has_place = false;
+    for (uint32_t i = 0u; i < place_count && !*has_place; ++i) {
+        struct flock place = { .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = i, .l_len = 1 };
+        *has_place = fcntl(process->places, F_OFD_SETLK, &place) == 0;
+        if (!*has_place && errno != EAGAIN) { return has_worked(false, "lock", "a place"); }
+    }
+    return !*has_place || has_worked(write_all(process->hold, "", 1u), "write", "a pipe");
 }
 
 event_t system_wait(size_t *index)
@@ -497,9 +529,12 @@ bool system_end(size_t index, const process_t *process, int32_t *code)
 bool system_close(size_t index, const process_t *process)
 {
     char path[PATH_ROOM];
+    --step_count;
     close_file(process->watch);
     close_file(process->clock);
     close_file(process->said);
     close_file(process->told);
+    close_file(process->hold);
+    close_file(process->places);
     return write_path(path, GROUPS "/%zu", index) && remove_folder(path);
 }

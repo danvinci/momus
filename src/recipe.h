@@ -2,7 +2,7 @@
 // A check is a row of steps, each of them one program in a sandbox; a step starts only after the one before it has passed
 // A step starts in /project, where it reads the module's files and writes nothing, and finds momus.h and drive.c in /momus
 // The tools stand in /usr and /opt, and a program is named by its full path; /tmp is empty for each step
-// The steps of one check share /out, which is empty at first, for all that they make
+// The steps of one check share /out, which is empty at first; /before holds what the check that it needs has left there, and nobody writes to it
 #pragma once
 #include "file.h"
 #include "limits.h"
@@ -43,6 +43,12 @@ typedef struct {
     char brought[BROUGHT_BYTES];    // a file that the check writes itself, such as the module's code with one change
 } step_t;
 
+typedef enum {
+    WRITE_NO_ANSWER = 0,            // the check cannot go on, for example because the last step told nothing that it can use
+    WRITE_STEP,                     // the step is there
+    WRITE_NO_MORE,                  // all steps have passed; a check without any step has no answer
+} write_t;
+
 typedef struct {
     bool has_exited;                // it ended by itself; false after a signal, a limit, or more output than fits
     int code;                       // its return code
@@ -70,12 +76,13 @@ typedef struct {
     const char *what;               // what is wrong with it, in words
     const char *code;               // the text of planted.c; every fault is a module of its own
     const char *claims;             // the text of planted_claims.c, or NULL
+    const char *chip;               // the chip on which it is a fault, as momus.conf names it, or NULL when it is one everywhere
     const char *finding;            // a part of what the check has to say about it
 } fault_t;
 
 typedef struct {
     const char *name;               // one word, as momus.conf spells it behind skip
-    const char *needs;              // the check that has to pass first on the same module, or NULL
+    const char *needs;              // the check that has to pass first on the same module, and runs once for all of it, or NULL
     kind_t kind;                    // limits.conf says what each step of this kind may take
     bool is_slow;                   // only momus full takes it
     bool is_for_each_claims;        // it runs once for each claims_ function, and otherwise once for the module
@@ -85,8 +92,8 @@ typedef struct {
     bool reads_every_end;           // read_end sees a step that was killed or crashed too, which gives no answer in every other check
     uint32_t processors;            // how many it keeps busy
 
-    // fills the step of that number, from 0, or says that there is none; claims_name is NULL unless is_for_each_claims
-    bool (*write_step)(const module_t *module, const char *claims_name, size_t number, step_t *step);
+    // fills the step of that number, from 0; last is how the step before it ended, or NULL for the first; claims_name is NULL unless is_for_each_claims
+    write_t (*write_step)(const module_t *module, const char *claims_name, size_t number, const ended_t *last, step_t *step);
 
     // reads how a step ended: a pass only when the program says that it looked and found nothing, and no answer when in doubt
     check_state_t (*read_end)(const module_t *module, const char *claims_name, size_t number, const ended_t *ended, findings_t *findings);
