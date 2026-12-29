@@ -24,8 +24,6 @@ static bool write_step(const module_t *module, const char *claims_name, size_t n
     words_add(&step->words, files[number], "");
     words_add(&step->words, "-o", "");
     words_add(&step->words, "/out/unused.o", "");
-    step->seconds = 60u;
-    step->megabytes = 1000u;
     return true;
 }
 
@@ -51,6 +49,7 @@ static const fault_t FAULTS[] = {
 const recipe_t RECIPE_GCC = {
     .name = "gcc",
     .needs = NULL,
+    .kind = KIND_COMPILERS,
     .is_slow = false,
     .is_for_each_claims = false,
     .is_for_standard = true,

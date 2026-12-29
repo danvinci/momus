@@ -5,6 +5,7 @@
 // The steps of one check share /out, which is empty at first, for all that they make
 #pragma once
 #include "file.h"
+#include "limits.h"
 #include "run.h"
 #include "words.h"
 #include <stdbool.h>
@@ -38,8 +39,6 @@ typedef struct {
 
 typedef struct {
     words_t words;                  // the program and what it is told
-    uint32_t seconds;               // of processor time, for all its processes together
-    uint32_t megabytes;             // of memory, for all its processes together
     size_t brought_count;           // how many bytes stand in brought; the step finds them in /out/brought.c, unless there are none
     char brought[BROUGHT_BYTES];    // a file that the check writes itself, such as the module's code with one change
 } step_t;
@@ -77,6 +76,7 @@ typedef struct {
 typedef struct {
     const char *name;               // one word, as momus.conf spells it behind skip
     const char *needs;              // the check that has to pass first on the same module, or NULL
+    kind_t kind;                    // limits.conf says what each step of this kind may take
     bool is_slow;                   // only momus full takes it
     bool is_for_each_claims;        // it runs once for each claims_ function, and otherwise once for the module
     bool is_for_standard;           // it belongs to the standard bar too, and otherwise to the critical bar only
