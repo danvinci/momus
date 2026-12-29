@@ -117,7 +117,8 @@ bool sandbox_open(sandbox_t *sandboxes, size_t index, const contents_t *contents
     if (contents->limit == NULL || sandboxes[index].limit != NULL) { return false; }
     if (before != SANDBOX_NONE && (sandboxes[before].limit == NULL || sandboxes[before].is_running)) { return false; }
     if (fill_folder(index, contents)) {
-        sandboxes[index] = (sandbox_t){ .limit = contents->limit };
+        (void)memset(&sandboxes[index], 0, sizeof sandboxes[index]);
+        sandboxes[index].limit = contents->limit;
         return true;
     }
     const bool is_removed = system_close_folder(index);
@@ -160,7 +161,7 @@ static bool read_group_number(size_t index, const char *name, const char *key, u
 // asks the kernel what the step has used so far; false when one of the answers is missing
 static bool read_use(size_t index, use_t *use)
 {
-    *use = (use_t){ .memory_refused = 0u };
+    (void)memset(use, 0, sizeof *use);
     const bool has_time = read_group_number(index, "cpu.stat", "usage_usec ", &use->cost.time_us);
     const bool has_memory = read_group_number(index, "memory.peak", "", &use->cost.memory_bytes);
     const bool has_refused = read_group_number(index, "memory.events", "oom ", &use->memory_refused);
@@ -237,13 +238,12 @@ bool sandbox_start(sandbox_t *sandboxes, size_t index, const step_t *step, char 
     const char *program = words_at(&step->words, 0u);
     if (limit == NULL || sandbox->is_running || said_room == 0u || step->brought_count > BROUGHT_BYTES) { return false; }
     said[0] = '\0';
-    *sandbox = (sandbox_t){
-        .limit = limit,
-        .end = END_NOT_STARTED,
-        .ended = { .has_exited = false, .code = -1, .said = said, .said_count = 0u },
-        .said = said,
-        .said_room = said_room,
-    };
+    (void)memset(sandbox, 0, sizeof *sandbox);
+    sandbox->limit = limit;
+    sandbox->end = END_NOT_STARTED;
+    sandbox->ended = (ended_t){ .has_exited = false, .code = -1, .said = said, .said_count = 0u };
+    sandbox->said = said;
+    sandbox->said_room = said_room;
     if (step->words.is_full || program == NULL || program[0] != '/') { return false; }
     if (step->brought_count > 0u && !system_write_file(index, "out", "brought.c", step->brought, step->brought_count)) { return false; }
     sandbox->is_running = system_start(index, limit, BOX, &step->words, &sandbox->process);

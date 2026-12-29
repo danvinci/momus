@@ -30,7 +30,7 @@ static size_t split_line(const char *text, size_t size, size_t start, line_t *li
     bool is_comment = false;
     bool is_inside = false;                    // of a word
     size_t place = start;
-    *line = (line_t){ .count = 0u };
+    (void)memset(line, 0, sizeof *line);
     while (place < size && text[place] != '\n') {
         is_comment = is_comment || text[place] == '#';
         const bool is_word = !is_comment && !is_blank(text[place]);
@@ -95,7 +95,7 @@ static const char *read_machine(const char *text, const line_t *line, limits_t *
 
 static const char *read_kind(const char *text, const line_t *line, limit_t *limit)
 {
-    limit_t read = { .memory_bytes = 0u };
+    limit_t read = { .memory_bytes = 0u, .processes = 0u, .seconds = 0u };
     if (line->count != PARTS_MAX) { return "a kind needs its memory, processes and processor time, such as 512M 16 10s"; }
     if (!read_memory(text, &line->parts[1], &read.memory_bytes)) { return "the memory has to be a number with M or G, such as 512M"; }
     if (!read_number(text, line->parts[2].start, line->parts[2].length, &read.processes)) { return "the processes have to be a number, such as 16"; }
@@ -131,7 +131,7 @@ bool limits_read(const char *text, size_t size, limits_t *limits, limits_error_t
     const char *message = NULL;
     size_t number = 0u;                        // of the line
     size_t place = 0u;
-    *limits = (limits_t){ .machine_percent = 0u };
+    (void)memset(limits, 0, sizeof *limits);
     while (place < size && message == NULL) {
         line_t line;
         place = split_line(text, size, place, &line) + 1u;
@@ -139,7 +139,7 @@ bool limits_read(const char *text, size_t size, limits_t *limits, limits_error_t
         message = read_line(text, &line, limits, is_there);
     }
     if (message == NULL) { message = find_missing(is_there); }
-    if (message != NULL) { *limits = (limits_t){ .machine_percent = 0u }; }
+    if (message != NULL) { (void)memset(limits, 0, sizeof *limits); }
     *error = (limits_error_t){ .line = message == NULL ? 0u : number, .message = message };
     return message == NULL;
 }

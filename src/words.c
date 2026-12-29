@@ -18,7 +18,7 @@ void words_add(words_t *words, const char *first, const char *second)
         return;
     }
     char *place = &words->text[words->used];
-    (void)memcpy(place, first, first_count);
+    (void)memcpy(place, first, first_count + 1u);          // its zero goes again with the next line
     (void)memcpy(place + first_count, second, second_count + 1u);
     words->starts[words->count] = words->used;
     ++words->count;

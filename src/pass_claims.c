@@ -10,7 +10,7 @@ void real_finish(sha256_t *sum, char text[SHA256_TEXT]);
 #define sha256_start real_start
 #define sha256_add real_add
 #define sha256_finish real_finish
-#include "sha256.c"
+#include "sha256.c"                      // NOLINT(bugprone-suspicious-include): the real hash has to stand in this program under other names
 #undef sha256_start
 #undef sha256_add
 #undef sha256_finish
@@ -74,7 +74,7 @@ void sha256_add(sha256_t *sum, const void *bytes, size_t count)
     if (is_real) {
         real_add(sum, bytes, count);
     } else if (made_count < wanted_count && wanted[made_count].kind == CALL_NUMBER && count == 8u) {
-        const uint8_t *next = bytes;
+        const uint8_t *next = (const uint8_t *)bytes;
         uint64_t number = 0u;
         for (size_t i = 0u; i < 8u; ++i) { number = (number << 8) | next[i]; }
         take(sum, CALL_NUMBER, NULL, number);
@@ -91,7 +91,7 @@ void sha256_finish(sha256_t *sum, char text[SHA256_TEXT])
 
 void claims_pass_calls(void)
 {
-    static const uint8_t CONTENTS[FILES_MAX][8];    // a place for each content, as long as a number in case one is taken for it
+    static const uint8_t CONTENTS[FILES_MAX][8] = { { 0u } };    // a place for each content, as long as a number in case one is taken for it
     const char *const words[WORDS_MAX] = { "cc", "", "-std=c17" };
     const file_t files[FILES_MAX] = {
         { .path = "momus.h", .content = CONTENTS[0], .size = (size_t)any_u64() },
