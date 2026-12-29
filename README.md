@@ -1,7 +1,7 @@
 # Momus
 
 Momus is an opinionated pipeline that finds faults in high-integrity C/C++ code.
-One command runs compilers, analyzers, tests, random input, provers and an emulated chip on the code, in a sealed box with pinned tools.
+One command runs compilers, analyzers, tests, random input, provers and an emulated chip on the code, in a sandbox with fixed tool versions.
 
 **Status:** the first version is being written, and there is nothing to run yet. This is how it will work:
 
